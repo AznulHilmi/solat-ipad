@@ -16,7 +16,6 @@
       min-height: 100vh;
       min-height: 100dvh;
       background-color: #090d16;
-      background-image: url("./bg1.jpg");
       color: #f8fafc;
       display: flex;
       align-items: center;
@@ -125,4 +124,488 @@
       color: #fbbf24;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       margin-top: 6px;
-      text-shadow: 0 3
+      text-shadow: 0 3px 14px rgba(0, 0, 0, 0.8);
+    }
+
+    .countdown-wrap {
+      margin-top: 12px;
+    }
+
+    .countdown-label {
+      font-size: 0.72rem;
+      letter-spacing: 1.5px;
+      text-transform: uppercase;
+      color: #94a3b8;
+      margin-bottom: 2px;
+    }
+
+    .countdown {
+      font-size: 1.25rem;
+      font-weight: 700;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      color: #7dd3fc;
+      text-shadow: 0 2px 8px rgba(0, 0, 0, 0.75);
+    }
+
+    .status {
+      grid-column: 1 / -1;
+      font-size: 0.78rem;
+      color: #94a3b8;
+      padding-top: 6px;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    @media (max-width: 699px) {
+      body {
+        overflow-y: auto;
+      }
+
+      .panel {
+        max-width: 540px;
+        grid-template-columns: 1fr;
+        grid-template-rows: auto;
+        gap: 18px;
+        padding: 24px 20px;
+      }
+
+      .divider {
+        width: 100%;
+        height: 1px;
+      }
+
+      .next-name {
+        font-size: 3rem;
+      }
+
+      .next-time {
+        font-size: 2.7rem;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="panel">
+    <section class="section-left">
+      <div class="label">Current Time &amp; Date</div>
+      <div class="clock" id="clock">--:--:--</div>
+      <div class="date-line" id="gregorian-date">---</div>
+      <div class="hijri-line" id="hijri-date">---</div>
+    </section>
+
+    <div class="divider"></div>
+
+    <section class="section-right">
+      <div class="label">Next Solat &bull; Semenyih (SGR01)</div>
+      <div class="next-name" id="next-name">--</div>
+      <div class="next-time" id="next-time">--:--</div>
+
+      <div class="countdown-wrap">
+        <div class="countdown-label">Countdown</div>
+        <div class="countdown" id="countdown">00:00:00</div>
+      </div>
+    </section>
+
+    <div class="status" id="status-text">Ready &bull; Semenyih (SGR01)</div>
+  </main>
+
+  <script>
+    window.addEventListener("DOMContentLoaded", function () {
+      var ZONE = "SGR01";
+      var RELOAD_INTERVAL_MS = 900000; // 15 minutes
+
+      var DAY_IMAGE = "./day.jpg";
+      var NIGHT_IMAGE = "./night.jpg";
+      var CACHE_KEY_DAY = "solat_bg_cache_day";
+      var CACHE_KEY_NIGHT = "solat_bg_cache_night";
+
+      var activeMode = "";
+
+      var GREGORIAN_MONTHS_BM = [
+        "Januari", "Februari", "Mac", "April", "Mei", "Jun",
+        "Julai", "Ogos", "September", "Oktober", "November", "Disember"
+      ];
+
+      var HIJRI_MONTHS_BM = [
+        "Muharram", "Safar", "Rabiulawal", "Rabiulakhir",
+        "Jamadilawal", "Jamadilakhir", "Rejab", "Syaaban",
+        "Ramadan", "Syawal", "Zulkaedah", "Zulhijjah"
+      ];
+
+      var dailyPrayers = {
+        Subuh: "05:50",
+        Syuruk: "07:05",
+        Zohor: "13:03",
+        Asar: "16:25",
+        Maghrib: "19:00",
+        Isyak: "20:14"
+      };
+
+      var hijriText = "";
+
+      function pad2(n) {
+        n = parseInt(n, 10);
+        if (isNaN(n)) n = 0;
+        return (n < 10 ? "0" : "") + n;
+      }
+
+      function setStatus(msg) {
+        try {
+          var el = document.getElementById("status-text");
+          if (el) el.textContent = msg;
+        } catch (e) {}
+      }
+
+      function readLocalCache(key) {
+        try {
+          if (typeof localStorage !== "undefined") {
+            var val = localStorage.getItem(key);
+            if (val && val.indexOf("data:image/") === 0) {
+              return val;
+            }
+          }
+        } catch (e) {}
+        return null;
+      }
+
+      function writeLocalCache(key, dataUrl) {
+        try {
+          if (typeof localStorage !== "undefined" && dataUrl && dataUrl.indexOf("data:image/") === 0) {
+            localStorage.setItem(key, dataUrl);
+          }
+        } catch (e) {}
+      }
+
+      function cacheFileToLocalStorage(fileUrl, cacheKey) {
+        try {
+          if (typeof fetch === "undefined" || typeof FileReader === "undefined") return;
+          fetch(fileUrl, { cache: "no-store" })
+            .then(function (res) {
+              if (!res || !res.ok) return null;
+              return res.blob();
+            })
+            .then(function (blob) {
+              if (!blob) return;
+              var reader = new FileReader();
+              reader.onloadend = function () {
+                if (typeof reader.result === "string") {
+                  writeLocalCache(cacheKey, reader.result);
+                }
+              };
+              reader.readAsDataURL(blob);
+            })
+            .catch(function () {});
+        } catch (e) {}
+      }
+
+      function makeTimeOnDate(baseDate, hhmm, dayOffset) {
+        var parts = String(hhmm || "00:00").split(":");
+        var hr = parseInt(parts[0], 10);
+        var mn = parseInt(parts[1], 10);
+        if (isNaN(hr)) hr = 0;
+        if (isNaN(mn)) mn = 0;
+        return new Date(
+          baseDate.getFullYear(),
+          baseDate.getMonth(),
+          baseDate.getDate() + (dayOffset || 0),
+          hr,
+          mn,
+          0,
+          0
+        );
+      }
+
+      // Daytime: Subuh -> Maghrib; Nighttime: after Maghrib -> Syuruk
+      function getDesiredMode(now) {
+        var subuhToday = makeTimeOnDate(now, dailyPrayers.Subuh, 0);
+        var syurukToday = makeTimeOnDate(now, dailyPrayers.Syuruk, 0);
+        var maghribToday = makeTimeOnDate(now, dailyPrayers.Maghrib, 0);
+        var nowMs = now.getTime();
+
+        var isDaytime = (nowMs >= subuhToday.getTime() && nowMs < maghribToday.getTime());
+        var isNightWindow = (nowMs >= maghribToday.getTime() || nowMs < syurukToday.getTime());
+
+        if (isDaytime) return "day";
+        if (isNightWindow) return "night";
+        return "day";
+      }
+
+      function applyBackgroundMode(mode, force) {
+        try {
+          if (!mode || (!force && mode === activeMode)) return;
+          activeMode = mode;
+
+          var isDay = (mode === "day");
+          var fileUrl = isDay ? DAY_IMAGE : NIGHT_IMAGE;
+          var cacheKey = isDay ? CACHE_KEY_DAY : CACHE_KEY_NIGHT;
+          var cachedDataUrl = readLocalCache(cacheKey);
+
+          if (cachedDataUrl) {
+            document.body.style.backgroundImage = 'url("' + cachedDataUrl + '"), url("' + fileUrl + '")';
+          } else {
+            document.body.style.backgroundImage = 'url("' + fileUrl + '")';
+          }
+
+          cacheFileToLocalStorage(fileUrl, cacheKey);
+        } catch (e) {}
+      }
+
+      function updateBackgroundByTime(now) {
+        try {
+          applyBackgroundMode(getDesiredMode(now), false);
+        } catch (e) {}
+      }
+
+      function formatGregorianDDMonthYYYY(d) {
+        var dd = pad2(d.getDate());
+        var monthName = GREGORIAN_MONTHS_BM[d.getMonth()] || "";
+        var yyyy = d.getFullYear();
+        return dd + " " + monthName + " " + yyyy;
+      }
+
+      function formatHijriDDMonthYYYY(dayNum, monthNum, yearVal) {
+        var mIdx = (parseInt(monthNum, 10) || 1) - 1;
+        var monthName = (mIdx >= 0 && mIdx < 12) ? HIJRI_MONTHS_BM[mIdx] : String(monthNum);
+        return pad2(dayNum) + " " + monthName + " " + String(yearVal).trim() + " H";
+      }
+
+      function computeHijriFallback(d) {
+        try {
+          if (typeof Intl !== "undefined" && Intl.DateTimeFormat) {
+            var fmt = new Intl.DateTimeFormat("en-u-ca-islamic-umalqura", {
+              day: "numeric",
+              month: "numeric",
+              year: "numeric"
+            });
+            if (typeof fmt.formatToParts === "function") {
+              var parts = fmt.formatToParts(d);
+              var dayVal = 1;
+              var monthVal = 1;
+              var yearVal = "";
+              for (var i = 0; i < parts.length; i++) {
+                if (parts[i].type === "day") dayVal = parseInt(parts[i].value, 10) || 1;
+                if (parts[i].type === "month") monthVal = parseInt(parts[i].value, 10) || 1;
+                if (parts[i].type === "year") yearVal = parts[i].value.replace(/\s*AH/i, "").trim();
+              }
+              if (yearVal) {
+                hijriText = formatHijriDDMonthYYYY(dayVal, monthVal, yearVal);
+                return;
+              }
+            }
+          }
+        } catch (e) {}
+
+        var jd = Math.floor(d.getTime() / 86400000) + 2440587;
+        var l = jd - 1948440 + 10632;
+        var n = Math.floor((l - 1) / 10631);
+        l = l - n * 10631 + 354;
+        var j = (Math.floor((10985 - l) / 5316)) * (Math.floor((50 * l) / 17719)) +
+                (Math.floor(l / 5670)) * (Math.floor((43 * l) / 15238));
+        l = l - (Math.floor((30 - j) / 15)) * (Math.floor((17719 * j) / 50)) -
+            (Math.floor(j / 16)) * (Math.floor((15238 * j) / 43)) + 29;
+        var hMonth = Math.floor((24 * l) / 709);
+        var hDay = l - Math.floor((709 * hMonth) / 24);
+        var hYear = Math.floor(30 * n + j - 30);
+        hijriText = formatHijriDDMonthYYYY(hDay, hMonth, hYear);
+      }
+
+      function epochToHHMM(sec) {
+        if (!sec) return null;
+        var dt = new Date(parseInt(sec, 10) * 1000);
+        if (isNaN(dt.getTime())) return null;
+        return pad2(dt.getHours()) + ":" + pad2(dt.getMinutes());
+      }
+
+      function format12Hour(hhmm) {
+        var parts = String(hhmm || "05:50").split(":");
+        var h24 = parseInt(parts[0], 10);
+        if (isNaN(h24)) h24 = 5;
+        var mm = pad2(parts[1] || 0);
+        var ampm = h24 >= 12 ? "PM" : "AM";
+        var h12 = h24 % 12;
+        if (h12 === 0) h12 = 12;
+        return pad2(h12) + ":" + mm + " " + ampm;
+      }
+
+      function parseHijriString(raw) {
+        if (!raw) return null;
+        var s = String(raw).trim();
+        var iso = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
+        if (iso) {
+          return formatHijriDDMonthYYYY(iso[3], iso[2], iso[1]);
+        }
+        var dmy = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})$/);
+        if (dmy) {
+          return formatHijriDDMonthYYYY(dmy[1], dmy[2], dmy[3]);
+        }
+        return null;
+      }
+
+      function syncSchedule() {
+        var now = new Date();
+        computeHijriFallback(now);
+
+        try {
+          if (typeof XMLHttpRequest === "undefined") {
+            setStatus("Using Semenyih (SGR01) schedule");
+            return;
+          }
+          var year = now.getFullYear();
+          var month = now.getMonth() + 1;
+          var day = now.getDate();
+          var url = "https://api.waktusolat.app/v2/solat/" + ZONE + "?year=" + year + "&month=" + month;
+
+          var xhr = new XMLHttpRequest();
+          xhr.open("GET", url, true);
+          xhr.timeout = 6000;
+
+          xhr.onload = function () {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              try {
+                var data = JSON.parse(xhr.responseText);
+                if (data && data.prayers && data.prayers.length) {
+                  var todayRow = null;
+                  for (var i = 0; i < data.prayers.length; i++) {
+                    if (parseInt(data.prayers[i].day, 10) === day) {
+                      todayRow = data.prayers[i];
+                      break;
+                    }
+                  }
+                  if (todayRow) {
+                    var subuh = epochToHHMM(todayRow.fajr);
+                    var syuruk = epochToHHMM(todayRow.sunrise);
+                    var zohor = epochToHHMM(todayRow.dhuhr);
+                    var asar = epochToHHMM(todayRow.asr);
+                    var maghrib = epochToHHMM(todayRow.maghrib);
+                    var isyak = epochToHHMM(todayRow.isha);
+
+                    if (subuh && zohor && asar && maghrib && isyak) {
+                      dailyPrayers.Subuh = subuh;
+                      if (syuruk) dailyPrayers.Syuruk = syuruk;
+                      dailyPrayers.Zohor = zohor;
+                      dailyPrayers.Asar = asar;
+                      dailyPrayers.Maghrib = maghrib;
+                      dailyPrayers.Isyak = isyak;
+                    }
+
+                    var parsedHijri = parseHijriString(todayRow.hijri);
+                    if (parsedHijri) {
+                      hijriText = parsedHijri;
+                    }
+                    updateBackgroundByTime(new Date());
+                    setStatus("Live Semenyih (SGR01) schedule synced");
+                    return;
+                  }
+                }
+              } catch (parseErr) {}
+            }
+            setStatus("Using Semenyih (SGR01) schedule");
+          };
+
+          xhr.onerror = function () {
+            setStatus("Using Semenyih (SGR01) schedule");
+          };
+
+          xhr.ontimeout = function () {
+            setStatus("Using Semenyih (SGR01) schedule");
+          };
+
+          xhr.send();
+        } catch (err) {
+          setStatus("Using Semenyih (SGR01) schedule");
+        }
+      }
+
+      function tick() {
+        var now = new Date();
+
+        updateBackgroundByTime(now);
+
+        try {
+          var h24 = now.getHours();
+          var mins = now.getMinutes();
+          var secs = now.getSeconds();
+          var ampm = h24 >= 12 ? "PM" : "AM";
+          var h12 = h24 % 12;
+          if (h12 === 0) h12 = 12;
+
+          var clockEl = document.getElementById("clock");
+          if (clockEl) {
+            clockEl.textContent = pad2(h12) + ":" + pad2(mins) + ":" + pad2(secs) + " " + ampm;
+          }
+        } catch (e1) {}
+
+        try {
+          var gregEl = document.getElementById("gregorian-date");
+          if (gregEl) {
+            gregEl.textContent = formatGregorianDDMonthYYYY(now);
+          }
+        } catch (e2) {}
+
+        try {
+          if (!hijriText) {
+            computeHijriFallback(now);
+          }
+          var hijriEl = document.getElementById("hijri-date");
+          if (hijriEl && hijriText) {
+            hijriEl.textContent = hijriText;
+          }
+        } catch (e3) {}
+
+        try {
+          var order = ["Subuh", "Zohor", "Asar", "Maghrib", "Isyak"];
+          var targetName = "Subuh";
+          var targetTimeStr = dailyPrayers.Subuh;
+          var targetDate = null;
+
+          for (var i = 0; i < order.length; i++) {
+            var pName = order[i];
+            var hhmm = dailyPrayers[pName];
+            if (!hhmm) continue;
+            var candidate = makeTimeOnDate(now, hhmm, 0);
+            if (candidate.getTime() > now.getTime()) {
+              targetName = pName;
+              targetTimeStr = hhmm;
+              targetDate = candidate;
+              break;
+            }
+          }
+
+          if (!targetDate) {
+            targetDate = makeTimeOnDate(now, dailyPrayers.Subuh, 1);
+          }
+
+          var diffSec = Math.max(0, Math.floor((targetDate.getTime() - now.getTime()) / 1000));
+          var remHrs = Math.floor(diffSec / 3600);
+          var remMins = Math.floor((diffSec % 3600) / 60);
+          var remSecs = diffSec % 60;
+
+          var nameEl = document.getElementById("next-name");
+          var timeEl = document.getElementById("next-time");
+          var countEl = document.getElementById("countdown");
+
+          if (nameEl) nameEl.textContent = targetName;
+          if (timeEl) timeEl.textContent = format12Hour(targetTimeStr);
+          if (countEl) {
+            countEl.textContent = pad2(remHrs) + ":" + pad2(remMins) + ":" + pad2(remSecs);
+          }
+        } catch (e4) {}
+      }
+
+      // Warm both day and night caches on load
+      cacheFileToLocalStorage(DAY_IMAGE, CACHE_KEY_DAY);
+      cacheFileToLocalStorage(NIGHT_IMAGE, CACHE_KEY_NIGHT);
+
+      tick();
+      setInterval(tick, 1000);
+      syncSchedule();
+      setInterval(syncSchedule, 3600000);
+
+      setInterval(function () {
+        try {
+          window.location.reload();
+        } catch (e) {}
+      }, RELOAD_INTERVAL_MS);
+    });
+  </script>
+</body>
+</html>
